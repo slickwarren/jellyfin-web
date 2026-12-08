@@ -40,6 +40,7 @@ export class RelayedYoutubePlayer {
     constructor(elementId, relayUrl, options) {
         this.events = options.events || {};
         this.relayOrigin = new URL(relayUrl).origin;
+        this.endedNotified = false;
         this.state = {
             currentTime: 0,
             duration: 0,
@@ -72,13 +73,28 @@ export class RelayedYoutubePlayer {
         switch (type) {
             case 'state':
                 Object.assign(this.state, data);
+                // The relay keeps polling state even if a state-change message is lost. A
+                // missed ENDED would leave the trailer playing past its end (and YouTube
+                // autoplating suggested videos on TV browsers), so treat polled ended as ended.
+                if (this.state.playerState === PlayerState.ENDED && !this.endedNotified) {
+                    this.notifyEnded();
+                } else if (this.state.playerState === PlayerState.PLAYING) {
+                    this.endedNotified = false;
+                }
                 break;
             case 'ready':
                 this.events.onReady?.({ target: this });
                 break;
             case 'stateChange':
                 this.state.playerState = data;
-                this.events.onStateChange?.({ target: this, data });
+                if (data === PlayerState.ENDED) {
+                    this.notifyEnded();
+                } else {
+                    if (data === PlayerState.PLAYING) {
+                        this.endedNotified = false;
+                    }
+                    this.events.onStateChange?.({ target: this, data });
+                }
                 break;
             case 'error':
                 this.events.onError?.({ target: this, data });
@@ -86,6 +102,15 @@ export class RelayedYoutubePlayer {
             default:
                 break;
         }
+    }
+
+    /** Fires onStateChange(ENDED) once per ended playback. */
+    notifyEnded() {
+        if (this.endedNotified) {
+            return;
+        }
+        this.endedNotified = true;
+        this.events.onStateChange?.({ target: this, data: PlayerState.ENDED });
     }
 
     send(cmd, arg) {

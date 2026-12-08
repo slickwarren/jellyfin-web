@@ -77,6 +77,32 @@ describe('RelayedYoutubePlayer', () => {
         expect(events.onReady).not.toHaveBeenCalled();
     });
 
+    it('announces ended once when the relay reports an ended state change', () => {
+        const relay = player.iframe.contentWindow;
+        messageFrom(relay, { ns: RELAY_NAMESPACE, type: 'stateChange', data: PlayerState.PLAYING });
+        messageFrom(relay, { ns: RELAY_NAMESPACE, type: 'stateChange', data: PlayerState.ENDED });
+
+        expect(events.onStateChange).toHaveBeenCalledTimes(2);
+        expect(events.onStateChange).toHaveBeenLastCalledWith({ target: player, data: PlayerState.ENDED });
+
+        // A duplicate ended (e.g. a state poll confirming it) must not re-announce.
+        messageFrom(relay, { ns: RELAY_NAMESPACE, type: 'state', data: { playerState: PlayerState.ENDED } });
+        expect(events.onStateChange).toHaveBeenCalledTimes(2);
+    });
+
+    it('announces ended from polled state when the state-change message was lost', () => {
+        const relay = player.iframe.contentWindow;
+        messageFrom(relay, { ns: RELAY_NAMESPACE, type: 'stateChange', data: PlayerState.PLAYING });
+        events.onStateChange.mockClear();
+
+        messageFrom(relay, { ns: RELAY_NAMESPACE, type: 'state', data: { playerState: PlayerState.ENDED } });
+        expect(events.onStateChange).toHaveBeenCalledWith({ target: player, data: PlayerState.ENDED });
+        expect(player.getPlayerState()).toBe(PlayerState.ENDED);
+
+        messageFrom(relay, { ns: RELAY_NAMESPACE, type: 'state', data: { playerState: PlayerState.ENDED } });
+        expect(events.onStateChange).toHaveBeenCalledTimes(1);
+    });
+
     it('sends commands to the relay origin and updates state straight away', () => {
         const postMessage = vi.spyOn(player.iframe.contentWindow, 'postMessage').mockImplementation(() => undefined);
 
