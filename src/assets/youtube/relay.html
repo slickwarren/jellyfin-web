@@ -24,6 +24,10 @@
             var NS = 'jellyfin-youtube-relay';
             var videoId = new URLSearchParams(window.location.search).get('v');
             var player = null;
+            var endedAnnounced = false;
+            // How close to the end, in seconds, playback is treated as finished when the
+            // engine never reports the ended state (see announceEnded()).
+            var ENDED_SLACK_SECONDS = 1;
 
             function send(type, data) {
                 // The parent page is usually file://, whose origin cannot be targeted.
@@ -41,6 +45,38 @@
                     volume: player.getVolume(),
                     muted: player.isMuted()
                 });
+            }
+
+            function isEnded() {
+                if (!player || typeof player.getPlayerState !== 'function') {
+                    return false;
+                }
+                var state = player.getPlayerState();
+                if (state === YT.PlayerState.ENDED) {
+                    return true;
+                }
+                // Some TV browsers keep reporting playing/buffering on the final frame instead of
+                // ended, then autoplay a suggested video without ever announcing the end. Treat
+                // reaching the end while still "playing" as the end too.
+                var duration = player.getDuration();
+                return (state === YT.PlayerState.PLAYING || state === YT.PlayerState.BUFFERING)
+                    && duration > 0
+                    && player.getCurrentTime() >= duration - ENDED_SLACK_SECONDS;
+            }
+
+            function announceEnded() {
+                if (endedAnnounced) {
+                    return;
+                }
+                endedAnnounced = true;
+                // Stop the embed before it gets a chance to start playing its own suggested
+                // videos, which on TV browsers play automatically once the trailer ends.
+                try {
+                    player.stopVideo();
+                } catch (err) {
+                    // Already stopped; the parent is about to remove this frame anyway.
+                }
+                send('stateChange', YT.PlayerState.ENDED);
             }
 
             window.addEventListener('message', function (e) {
@@ -78,9 +114,21 @@
                         onReady: function () {
                             sendState();
                             send('ready');
-                            setInterval(sendState, 250);
+                            setInterval(function () {
+                                if (isEnded()) {
+                                    announceEnded();
+                                } else {
+                                    sendState();
+                                }
+                            }, 250);
                         },
                         onStateChange: function (e) {
+                            if (e.data === YT.PlayerState.ENDED) {
+                                // Stop the player and announce the end before YouTube gets a
+                                // chance to autoplay its suggested videos.
+                                announceEnded();
+                                return;
+                            }
                             sendState();
                             send('stateChange', e.data);
                         },
