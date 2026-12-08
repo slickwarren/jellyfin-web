@@ -151,9 +151,12 @@ verify_serving() {
     port="$(grep -oE '<InternalHttpPort>[0-9]+' /etc/jellyfin/network.xml 2>/dev/null \
         | grep -oE '[0-9]+' | head -1)"
     [ -n "$port" ] || port=8096
-    want="$(md5sum "$CURRENT_LINK/index.html" 2>/dev/null | cut -d' ' -f1)"
-    [ -n "$want" ] || return 0
     for i in $(seq 1 15); do
+        # Re-read the installed file every time: plugins (e.g. UPSCALERPlayerIntegration)
+        # inject <script> tags into the web dir's index.html a few seconds after Jellyfin
+        # starts, so a hash taken once right after the restart goes stale.
+        want="$(md5sum "$CURRENT_LINK/index.html" 2>/dev/null | cut -d' ' -f1)"
+        [ -n "$want" ] || return 0
         # Jellyfin refuses connections for a few seconds after the restart; that must
         # count as "not yet", not end the script (set -e with pipefail)
         got="$(curl -sf --max-time 5 "http://localhost:$port/web/index.html" 2>/dev/null \
@@ -162,7 +165,7 @@ verify_serving() {
         sleep 2
     done
     log "WARNING: the server is NOT serving this build (index.html differs)."
-    log "         served md5 ${got:-<none>} != built md5 $want"
+    log "         served md5 ${got:-<none>} != installed md5 $want"
     log "         Check: /etc/default/jellyfin-webdir and the webdir.conf drop-in."
     return 0
 }
