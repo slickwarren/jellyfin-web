@@ -35,6 +35,7 @@ import { ServerConnections } from 'lib/jellyfin-apiclient';
 import { OutboundWebSocketMessageType } from '@jellyfin/sdk/lib/websocket';
 import { MediaError } from 'types/mediaError';
 import { getMediaError } from 'utils/mediaError';
+import { getRemoteTrailerItems } from 'utils/trailers';
 import { bindSkipSegment } from './skipsegment.ts';
 import * as bitrateTest from 'utils/bitrateTest';
 
@@ -4058,15 +4059,7 @@ export class PlaybackManager {
         }
 
         if (!items?.length) {
-            items = (item.RemoteTrailers || []).map((t) => {
-                return {
-                    Name: t.Name || (item.Name + ' Trailer'),
-                    Url: t.Url,
-                    MediaType: 'Video',
-                    Type: 'Trailer',
-                    ServerId: apiClient.serverId()
-                };
-            });
+            items = getRemoteTrailerItems(item, apiClient.serverId());
         }
 
         if (items.length) {
