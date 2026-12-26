@@ -28,6 +28,7 @@ import { toItemsRequest } from 'lib/jellyfin-apiclient/utils/legacyItemsQuery';
 import { PlayerEvent } from 'apps/legacy/features/playback/constants/playerEvent';
 import { bindMediaSegmentManager } from 'apps/legacy/features/playback/utils/mediaSegmentManager';
 import { bindMediaSessionSubscriber } from 'apps/legacy/features/playback/utils/mediaSessionSubscriber';
+import { bindRelatedSongsManager } from 'apps/legacy/features/playback/utils/relatedSongsManager';
 import { AppFeature } from 'constants/appFeature';
 import { PluginType } from 'constants/pluginType';
 import { TICKS_PER_SECOND } from 'constants/time';
@@ -4169,6 +4170,39 @@ export class PlaybackManager {
         });
     }
 
+    /**
+     * Whether related songs can be added to the queue. Remote players and SyncPlay groups have their own queue.
+     */
+    canQueueRelatedSongs(player = this._currentPlayer) {
+        return !this.syncPlayEnabled && (!player || enableLocalPlaylistManagement(player));
+    }
+
+    /**
+     * Gets the items in the queue that is managed locally.
+     */
+    getLocalPlaylist() {
+        return this._playQueueManager.getPlaylist();
+    }
+
+    /**
+     * Adds songs that were picked automatically to the end of the queue.
+     */
+    queueRelatedSongs(items, player = this._currentPlayer) {
+        this._playQueueManager.queueRelated(items);
+        Events.trigger(player, 'playlistitemadd');
+    }
+
+    /**
+     * Removes the related songs that have not been played yet.
+     */
+    removeUpcomingRelatedSongs(player = this._currentPlayer) {
+        const playlistItemIds = this.getLocalPlaylist()
+            .slice(this._playQueueManager.getRelatedSongsIndex())
+            .map(item => item.PlaylistItemId);
+
+        return playlistItemIds.length ? this.removeFromPlaylist(playlistItemIds, player) : Promise.resolve();
+    }
+
     shuffle(shuffleItem, player = this._currentPlayer) {
         if (player?.shuffle) {
             return player.shuffle(shuffleItem);
@@ -4437,6 +4471,7 @@ export class PlaybackManager {
 export const playbackManager = new PlaybackManager();
 bindMediaSegmentManager(playbackManager);
 bindMediaSessionSubscriber(playbackManager);
+bindRelatedSongsManager(playbackManager);
 
 window.addEventListener('beforeunload', function () {
     try {

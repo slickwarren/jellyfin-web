@@ -73,6 +73,11 @@ function playAllFromHere(card, serverId, queue) {
     }
 }
 
+/** Whether related songs are added automatically after playing only the selected item. */
+function canPlayRelatedSongs(type) {
+    return type === 'Audio' && userSettings.enableRelatedSongs() && playbackManager.canQueueRelatedSongs();
+}
+
 function showProgramDialog(item) {
     import('./recordingcreator/recordingcreator').then(({ default:recordingCreator }) => {
         recordingCreator.show(item.Id, item.ServerId);
@@ -252,10 +257,17 @@ function executeAction(card, target, action) {
             showProgramDialog(item);
             break;
         case ItemAction.InstantMix:
-            playbackManager.instantMix({
-                Id: playableItemId,
-                ServerId: serverId
-            });
+            if (canPlayRelatedSongs(type)) {
+                playbackManager.play({
+                    ids: [playableItemId],
+                    serverId: serverId
+                });
+            } else {
+                playbackManager.instantMix({
+                    Id: playableItemId,
+                    ServerId: serverId
+                });
+            }
             break;
         case ItemAction.Play:
         case ItemAction.Resume: {
@@ -293,6 +305,16 @@ function executeAction(card, target, action) {
             break;
         case ItemAction.PlayAllFromHere:
             playAllFromHere(card, serverId);
+            break;
+        case ItemAction.PlayFromLibrary:
+            if (canPlayRelatedSongs(type)) {
+                playbackManager.play({
+                    ids: [id],
+                    serverId: serverId
+                });
+            } else {
+                playAllFromHere(card, serverId);
+            }
             break;
         case ItemAction.QueueAllFromHere:
             playAllFromHere(card, serverId, true);

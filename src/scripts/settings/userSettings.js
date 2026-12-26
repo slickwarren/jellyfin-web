@@ -211,6 +211,19 @@ export class UserSettings {
     }
 
     /**
+     * Get or set 'Related Songs' state.
+     * @param {boolean|undefined} [val] - Flag to enable playing related songs automatically or undefined.
+     * @return {boolean} 'Related Songs' state.
+     */
+    enableRelatedSongs(val) {
+        if (val !== undefined) {
+            return this.set('enableRelatedSongs', val.toString());
+        }
+
+        return toBoolean(this.get('enableRelatedSongs', false), true);
+    }
+
+    /**
      * Get or set 'Next Video Info Overlay' state.
      * @param {boolean|undefined} [val] - Flag to enable 'Next Video Info Overlay' or undefined.
      * @return {boolean} 'Next Video Info Overlay' state.
@@ -716,6 +729,7 @@ export const preferFmp4HlsContainer = currentSettings.preferFmp4HlsContainer.bin
 export const limitSegmentLength = currentSettings.limitSegmentLength.bind(currentSettings);
 export const enableCinemaMode = currentSettings.enableCinemaMode.bind(currentSettings);
 export const selectAudioNormalization = currentSettings.selectAudioNormalization.bind(currentSettings);
+export const enableRelatedSongs = currentSettings.enableRelatedSongs.bind(currentSettings);
 export const enableNextVideoInfoOverlay = currentSettings.enableNextVideoInfoOverlay.bind(currentSettings);
 export const enableVideoRemainingTime = currentSettings.enableVideoRemainingTime.bind(currentSettings);
 export const enableThemeSongs = currentSettings.enableThemeSongs.bind(currentSettings);

@@ -18,6 +18,8 @@ export enum ItemAction {
     Play = 'play',
     /** Queue the Item and all subsequent Items and start playback. */
     PlayAllFromHere = 'playallfromhere',
+    /** Play the Item from a library list. Songs are followed by related songs instead of the rest of the list. */
+    PlayFromLibrary = 'playfromlibrary',
     /** Open the play menu for the Item. */
     PlayMenu = 'playmenu',
     /** Play the trailer for the Item. */

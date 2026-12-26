@@ -4,6 +4,7 @@ import imageLoader from 'components/images/imageLoader';
 import listView from 'components/listview/listview';
 import loading from 'components/loading/loading';
 import { playbackManager } from 'components/playback/playbackmanager';
+import { ItemAction } from 'constants/itemAction';
 import * as userSettings from 'scripts/settings/userSettings';
 import globalize from 'lib/globalize';
 import { ServerConnections } from 'lib/jellyfin-apiclient';
@@ -93,7 +94,7 @@ export default function (view, params, tabContent) {
             });
             const html = listView.getListViewHtml({
                 items: result.Items,
-                action: 'playallfromhere',
+                action: ItemAction.PlayFromLibrary,
                 smallIcon: true,
                 artist: true,
                 addToListButton: true

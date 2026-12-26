@@ -64,7 +64,7 @@ const ItemsView: FC = () => {
 
         if (viewType === LibraryTab.Songs) {
             listOptions.showParentTitle = true;
-            listOptions.action = ItemAction.PlayAllFromHere;
+            listOptions.action = ItemAction.PlayFromLibrary;
             listOptions.smallIcon = true;
             listOptions.showArtist = true;
             listOptions.addToListButton = true;

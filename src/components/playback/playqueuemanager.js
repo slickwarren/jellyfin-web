@@ -40,14 +40,54 @@ class PlayQueueManager {
         this._currentPlaylistItemId = null;
         this._playlist = items;
         this._repeatMode = 'RepeatNone';
+        // The sorted copy belongs to the previous playlist
+        this._sortedPlaylist = [];
+        this._shuffleMode = 'Sorted';
     }
 
+    /**
+     * Adds items chosen by the user. They go before any upcoming related songs.
+     */
     queue(items) {
         for (let i = 0, length = items.length; i < length; i++) {
             addUniquePlaylistItemId(items[i]);
-
-            this._playlist.push(items[i]);
         }
+
+        arrayInsertAt(this._playlist, this.getRelatedSongsIndex(), items);
+
+        if (this._shuffleMode === 'Shuffle') {
+            arrayInsertAt(this._sortedPlaylist, this.getRelatedSongsIndex(this._sortedPlaylist), items);
+        }
+    }
+
+    /**
+     * Adds songs that were picked automatically to the end of the playlist.
+     */
+    queueRelated(items) {
+        for (const item of items) {
+            addUniquePlaylistItemId(item);
+            item.IsRelatedSong = true;
+
+            this._playlist.push(item);
+            if (this._shuffleMode === 'Shuffle') {
+                this._sortedPlaylist.push(item);
+            }
+        }
+    }
+
+    /**
+     * Gets the index where the upcoming related songs at the end of a playlist start.
+     * This is the length of the playlist if there are none.
+     */
+    getRelatedSongsIndex(playlist = this._playlist) {
+        const currentIndex = findPlaylistIndex(this.getCurrentPlaylistItemId(), playlist);
+        let index = playlist.length;
+
+        while (index - 1 > currentIndex && playlist[index - 1].IsRelatedSong) {
+            index--;
+        }
+
+        return index;
     }
 
     shufflePlaylist() {
@@ -55,6 +95,8 @@ class PlayQueueManager {
         for (const item of this._playlist) {
             this._sortedPlaylist.push(item);
         }
+        // Related songs keep playing after everything the user chose
+        const relatedSongs = this._playlist.splice(this.getRelatedSongsIndex());
         const currentPlaylistItem = this._playlist.splice(this.getCurrentPlaylistIndex(), 1)[0];
 
         for (let i = this._playlist.length - 1; i > 0; i--) {
@@ -64,6 +106,7 @@ class PlayQueueManager {
             this._playlist[j] = temp;
         }
         this._playlist.unshift(currentPlaylistItem);
+        this._playlist.push(...relatedSongs);
         this._shuffleMode = 'Shuffle';
     }
 
@@ -82,6 +125,9 @@ class PlayQueueManager {
         if (!clearCurrentItem) {
             this._playlist.push(currentPlaylistItem);
         }
+        if (this._shuffleMode === 'Shuffle') {
+            this._sortedPlaylist = this._playlist.slice(0);
+        }
     }
 
     queueNext(items) {
@@ -98,6 +144,11 @@ class PlayQueueManager {
         }
 
         arrayInsertAt(this._playlist, currentIndex, items);
+
+        if (this._shuffleMode === 'Shuffle') {
+            const sortedIndex = findPlaylistIndex(this.getCurrentPlaylistItemId(), this._sortedPlaylist);
+            arrayInsertAt(this._sortedPlaylist, sortedIndex === -1 ? this._sortedPlaylist.length : sortedIndex + 1, items);
+        }
     }
 
     getCurrentPlaylistIndex() {

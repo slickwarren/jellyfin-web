@@ -16,6 +16,7 @@ import { CollectionType } from '@jellyfin/sdk/lib/generated-client/models/collec
 import { PersonKind } from '@jellyfin/sdk/lib/generated-client/models/person-kind';
 import { ItemSortBy } from '@jellyfin/sdk/lib/generated-client/models/item-sort-by';
 import { stopMultiSelect } from 'components/multiSelect/multiSelect';
+import { ItemAction } from 'constants/itemAction';
 
 function getInitialLiveTvQuery(instance, params, startIndex = 0, limit = 300) {
     const query = {
@@ -571,7 +572,7 @@ class ItemsView {
                 overlayMoreButton: true,
                 overlayText: !settings.showTitle,
                 defaultShape: defaultShape,
-                action: params.type === 'Audio' ? 'playallfromhere' : null
+                action: params.type === 'Audio' ? ItemAction.PlayFromLibrary : null
             };
 
             if (params.type === 'nextup') {
