@@ -11,8 +11,16 @@ export interface RelatedSongSeed {
     weight: number
 }
 
+/** A song the picks should be different from. */
+export interface SkippedSong {
+    song: ItemDto
+    /** Songs similar to the skipped song, the closest match first. */
+    matches: ItemDto[]
+}
+
 export interface PickRelatedSongsOptions {
     seeds: RelatedSongSeed[]
+    skipped?: SkippedSong[]
     /** The number of songs to pick. */
     count: number
     /** The play queue, in order. */
@@ -35,6 +43,12 @@ const PREVIOUS_ARTIST_FACTOR = 0.15;
 const RECENT_ARTIST_FACTOR = 0.4;
 const RECENTLY_PLAYED_FACTOR = 0.3;
 const RECENTLY_PLAYED_MS = 24 * 60 * 60 * 1000;
+
+/** How much of its score the closest match of a skipped song loses. */
+const SKIPPED_MATCH_PENALTY = 0.85;
+const SKIPPED_ARTIST_FACTOR = 0.4;
+/** Songs that keep less of their score than this are too similar to the skipped songs. */
+const MIN_SKIPPED_FACTOR = 0.6;
 
 const MIN_DURATION_TICKS = 60 * TICKS_PER_SECOND;
 const MIN_INTERLUDE_DURATION_TICKS = 150 * TICKS_PER_SECOND;
@@ -94,8 +108,29 @@ const getArtistFactor = (artist: string, precedingArtists: string[]) => {
     return precedingArtists.includes(artist) ? RECENT_ARTIST_FACTOR : 1;
 };
 
+/** Gets how alike a song is to the one that a list of matches is for, from 0 to 1. */
+const getSimilarity = (position: number) => 1 / (1 + position / HALF_SCORE_POSITION);
+
+/** Gets the share of its score that a song keeps given the songs that were skipped. */
+const getSkippedFactor = (item: ItemDto, skipped: SkippedSong[]) => {
+    const artist = getArtistKey(item);
+
+    return skipped.reduce((factor, { song, matches }) => {
+        const position = matches.findIndex(({ Id }) => Id === item.Id);
+        const matchFactor = position === -1 || position >= MAX_POSITION ?
+            1 : 1 - SKIPPED_MATCH_PENALTY * getSimilarity(position);
+        const artistFactor = artist && artist === getArtistKey(song) ? SKIPPED_ARTIST_FACTOR : 1;
+
+        return factor * Math.min(matchFactor, artistFactor);
+    }, 1);
+};
+
+export const isSimilarToSkipped = (item: ItemDto, skipped: SkippedSong[]) => (
+    getSkippedFactor(item, skipped) < MIN_SKIPPED_FACTOR
+);
+
 /** Scores every suitable match by its position in the lists it appears in. */
-const scoreMatches = ({ seeds, queue, exclude = [], now = Date.now() }: PickRelatedSongsOptions) => {
+const scoreMatches = ({ seeds, skipped = [], queue, exclude = [], now = Date.now() }: PickRelatedSongsOptions) => {
     const usedIds = new Set<string | null | undefined>();
     const usedKeys = new Set<string>();
     for (const item of [...queue, ...exclude]) {
@@ -108,7 +143,7 @@ const scoreMatches = ({ seeds, queue, exclude = [], now = Date.now() }: PickRela
         matches.slice(0, MAX_POSITION).forEach((item, position) => {
             if (!isSong(item) || usedIds.has(item.Id) || usedKeys.has(getSongKey(item)) || isUnsuitable(item)) return;
 
-            const score = weight / (1 + position / HALF_SCORE_POSITION);
+            const score = weight * getSimilarity(position);
             const existing = scores.get(item.Id!);
             if (existing) {
                 existing.score += score;
@@ -120,7 +155,7 @@ const scoreMatches = ({ seeds, queue, exclude = [], now = Date.now() }: PickRela
 
     return Array.from(scores.values(), ({ item, score }) => ({
         item,
-        score: isRecentlyPlayed(item, now) ? score * RECENTLY_PLAYED_FACTOR : score
+        score: score * getSkippedFactor(item, skipped) * (isRecentlyPlayed(item, now) ? RECENTLY_PLAYED_FACTOR : 1)
     }));
 };
 
@@ -128,7 +163,8 @@ const scoreMatches = ({ seeds, queue, exclude = [], now = Date.now() }: PickRela
  * Picks songs to play after the current queue.
  *
  * Close matches are the most likely picks, but there is some chance involved so the same song is not always followed
- * by the same songs. Artists are spread out unless there is little else to choose from.
+ * by the same songs. Artists are spread out unless there is little else to choose from, and songs that are similar to
+ * the skipped ones are less likely.
  */
 export const pickRelatedSongs = (options: PickRelatedSongsOptions): ItemDto[] => {
     const { queue, count, random = Math.random } = options;

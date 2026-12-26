@@ -57,8 +57,9 @@ class FakePlaybackManager {
     canQueueRelatedSongs = () => this.canQueue;
     getLocalPlaylist = () => this.queue.getPlaylist();
     queueRelatedSongs = (items: ItemDto[]) => this.queue.queueRelated(items);
-    removeUpcomingRelatedSongs = () => this.queue.removeFromPlaylist(
-        this.queue.getPlaylist().slice(this.queue.getRelatedSongsIndex()).map((item: ItemDto) => item.PlaylistItemId)
+    getUpcomingRelatedSongs = () => this.queue.getPlaylist().slice(this.queue.getRelatedSongsIndex());
+    removeUpcomingRelatedSongs = (_player: unknown, items: ItemDto[] = this.getUpcomingRelatedSongs()) => (
+        this.queue.removeFromPlaylist(items.map(({ PlaylistItemId }) => PlaylistItemId))
     );
 
     ids = () => this.queue.getPlaylist().map(({ Id }: ItemDto) => Id as string);
@@ -70,17 +71,22 @@ class FakePlaybackManager {
         await vi.advanceTimersByTimeAsync(0);
     }
 
+    private stop() {
+        const state = { PlayState: { PositionTicks: this.time * 10000 } };
+        Events.trigger(this, 'playbackstop', [{ state }]);
+    }
+
     async play(items: ItemDto[], index = 0) {
-        Events.trigger(this, 'playbackstop', [{}]);
+        this.stop();
         this.queue.setPlaylist(items);
         await this.startAt(index);
     }
 
-    async next(listenedMs: number) {
+    /** Plays the current song for some time before moving to another one in the queue. */
+    async next(listenedMs: number, offset = 1) {
         this.time = listenedMs;
-        Events.trigger(this.player, 'timeupdate');
-        Events.trigger(this, 'playbackstop', [{}]);
-        await this.startAt(this.getCurrentPlaylistIndex() + 1);
+        this.stop();
+        await this.startAt(this.getCurrentPlaylistIndex() + offset);
     }
 
     async setRepeatMode(mode: string) {
@@ -150,7 +156,12 @@ describe('RelatedSongsManager', () => {
         await manager.next(5000);
         await manager.next(2 * MINUTE_MS);
         expect(requestedIds()).toContain(listened);
-        expect(requestedIds()).not.toContain(skipped);
+
+        for (let i = 0; i < 20; i++) {
+            await manager.next(3 * MINUTE_MS);
+        }
+        // The songs like the skipped one are only used to avoid them
+        expect(manager.ids().some(id => id.startsWith(`${skipped}-`))).toBe(false);
     });
 
     it('Should start over when the user picks another song', async () => {
@@ -238,5 +249,110 @@ describe('RelatedSongsManager', () => {
         await manager.play([song('a')]);
         expect(requestedIds()).toEqual(['a', 'a']);
         expect(mocks.getInstantMixFromItem.mock.calls[1][0].userId).toBe('other');
+    });
+
+    describe('when a related song is skipped', () => {
+        /** Matches of a song, with the given ones first. */
+        const mixOf = (id: string, ...closest: string[]) => {
+            const { data } = mix(id);
+            return { data: { Items: [ data.Items[0], ...closest.map(match => song(match)), ...data.Items.slice(1) ] } };
+        };
+
+        it('Should replace upcoming songs that are similar to it', async () => {
+            await manager.play([song('a')]);
+            const [ , skipped, next, similar, ...others ] = manager.ids();
+            expect(others).toEqual([]);
+            mocks.getInstantMixFromItem.mockImplementation(({ itemId }) => Promise.resolve(
+                itemId === skipped ? mixOf(skipped, similar) : mix(itemId)
+            ));
+
+            await manager.next(3 * MINUTE_MS);
+            const lastBeforeSkip = manager.ids()[4];
+            await manager.next(5000);
+
+            expect(requestedIds()).toContain(skipped);
+            expect(manager.ids().slice(0, 3)).toEqual(['a', skipped, next]);
+            expect(manager.ids()).not.toContain(similar);
+            // Other songs that were lined up are kept
+            expect(manager.ids()[3]).toBe(lastBeforeSkip);
+            expect(manager.ids()).toHaveLength(6);
+        });
+
+        it('Should not change the upcoming songs again without another skip', async () => {
+            await manager.play([song('a')]);
+            const skipped = manager.ids()[1];
+            // Everything is similar to the skipped song
+            mocks.getInstantMixFromItem.mockImplementation(({ itemId }) => Promise.resolve(
+                itemId === skipped ? mix('a') : mix(itemId)
+            ));
+            await manager.next(3 * MINUTE_MS);
+            await manager.next(5000);
+            const queue = manager.ids();
+            await manager.next(3 * MINUTE_MS);
+            expect(manager.ids().slice(0, -1)).toEqual(queue);
+        });
+
+        it('Should only replace the related songs if the user queued songs as well', async () => {
+            await manager.play([song('a')]);
+            const [ , skipped, , similar ] = manager.ids();
+            mocks.getInstantMixFromItem.mockImplementation(({ itemId }) => Promise.resolve(
+                itemId === skipped ? mixOf(skipped, 'queued', similar) : mix(itemId)
+            ));
+            await manager.next(3 * MINUTE_MS);
+            manager.queue.queue([song('queued')]);
+            await manager.next(5000);
+            expect(manager.ids().slice(0, 3)).toEqual(['a', skipped, 'queued']);
+            expect(manager.ids()).not.toContain(similar);
+            expect(manager.ids()).toHaveLength(6);
+        });
+
+        it('Should keep lining up songs if the similar songs cannot be loaded', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            await manager.play([song('a')]);
+            const skipped = manager.ids()[1];
+            mocks.getInstantMixFromItem.mockImplementation(({ itemId }) => (
+                itemId === skipped ? Promise.reject(new Error('offline')) : Promise.resolve(mix(itemId))
+            ));
+            await manager.next(3 * MINUTE_MS);
+            await manager.next(5000);
+            expect(manager.ids()).toHaveLength(6);
+        });
+    });
+
+    it('Should not mistake other ways of leaving a song for a skip', async () => {
+        await manager.play([song('a')]);
+        const queue = manager.ids();
+        const [ , second, third, fourth ] = queue;
+
+        // Leaving the song the user chose
+        await manager.next(5000);
+        expect(manager.ids().slice(0, 4)).toEqual(queue);
+
+        // Going back, and then to a later song
+        await manager.next(5000, -1);
+        await manager.next(3 * MINUTE_MS, 2);
+        expect(requestedIds()).toEqual(['a']);
+
+        // Restarting a song after listening to most of it
+        mocks.getInstantMixFromItem.mockImplementation(({ itemId }) => Promise.resolve(
+            mix(itemId === third ? 'a' : itemId)
+        ));
+        const queueBeforeRestart = manager.ids();
+        manager.time = 2 * MINUTE_MS;
+        Events.trigger(manager.player, 'timeupdate');
+        await manager.next(1000);
+        expect(manager.ids().slice(0, -1)).toEqual(queueBeforeRestart);
+
+        // An error
+        Events.trigger(manager, 'playbackerror', ['error']);
+        await manager.next(0);
+        expect(requestedIds()).not.toContain(second);
+        expect(requestedIds()).not.toContain(fourth);
+
+        // Choosing other music
+        const playing = manager.ids()[manager.getCurrentPlaylistIndex()];
+        await manager.play([song('b')]);
+        expect(requestedIds()).not.toContain(playing);
+        expect(requestedIds().pop()).toBe('b');
     });
 });

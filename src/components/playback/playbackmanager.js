@@ -4193,12 +4193,17 @@ export class PlaybackManager {
     }
 
     /**
-     * Removes the related songs that have not been played yet.
+     * Gets the related songs at the end of the queue that have not been played yet.
      */
-    removeUpcomingRelatedSongs(player = this._currentPlayer) {
-        const playlistItemIds = this.getLocalPlaylist()
-            .slice(this._playQueueManager.getRelatedSongsIndex())
-            .map(item => item.PlaylistItemId);
+    getUpcomingRelatedSongs() {
+        return this.getLocalPlaylist().slice(this._playQueueManager.getRelatedSongsIndex());
+    }
+
+    /**
+     * Removes related songs that have not been played yet. This removes all of them by default.
+     */
+    removeUpcomingRelatedSongs(player = this._currentPlayer, items = this.getUpcomingRelatedSongs()) {
+        const playlistItemIds = items.map(item => item.PlaylistItemId);
 
         return playlistItemIds.length ? this.removeFromPlaylist(playlistItemIds, player) : Promise.resolve();
     }

@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import type { ItemDto } from 'types/base/models/item-dto';
 
-import { getArtistKey, getSongKey, isSong, pickRelatedSongs } from './relatedSongs';
+import {
+    getArtistKey, getSongKey, isSimilarToSkipped, isSong, pickRelatedSongs, type PickRelatedSongsOptions
+} from './relatedSongs';
 
 const MINUTE = 60 * 10000000;
 
@@ -179,5 +181,46 @@ describe('pickRelatedSongs', () => {
             if (pick.Id?.startsWith('recent')) recent++;
         }
         expect(recent).toBeLessThan(50);
+    });
+
+    it('Should steer away from songs that are similar to skipped ones', () => {
+        const skippedMatches = songs('similar', 5);
+        const matches = [...skippedMatches, ...songs('same-artist', 5, { Artists: ['Skipped Artist'] }), ...songs('m', 10)];
+        const skipped = [{ song: song('skipped', { Artists: ['Skipped Artist'] }), matches: skippedMatches }];
+        const countPicks = (options: Partial<PickRelatedSongsOptions>) => {
+            const random = createRandom();
+            const picks = Array.from({ length: 300 }, () => (
+                pickRelatedSongs({ seeds: [{ matches, weight: 1 }], count: 1, queue: [chosen], random, ...options })[0]
+            ));
+            return picks.filter(({ Id }) => !Id?.startsWith('m')).length;
+        };
+
+        expect(countPicks({})).toBeGreaterThan(280);
+        expect(countPicks({ skipped })).toBeLessThan(100);
+    });
+
+    it('Should still pick songs if every match is similar to a skipped one', () => {
+        const matches = songs('m', 5);
+        const skipped = [{ song: song('skipped'), matches }];
+        expect(pickRelatedSongs({ seeds: [{ matches, weight: 1 }], skipped, count: 3, queue: [chosen] })).toHaveLength(3);
+    });
+});
+
+describe('isSimilarToSkipped', () => {
+    const matches = songs('m', 80);
+    const skipped = [{ song: song('skipped'), matches }];
+
+    it('Should only match close matches and songs by the same artist', () => {
+        expect(isSimilarToSkipped(matches[0], skipped)).toBe(true);
+        expect(isSimilarToSkipped(matches[10], skipped)).toBe(true);
+        expect(isSimilarToSkipped(matches[40], skipped)).toBe(false);
+        expect(isSimilarToSkipped(song('other'), skipped)).toBe(false);
+        expect(isSimilarToSkipped(song('other', { Artists: ['Artist skipped'] }), skipped)).toBe(true);
+        expect(isSimilarToSkipped(matches[0], [])).toBe(false);
+    });
+
+    it('Should not see songs without an artist as the same artist', () => {
+        const unknown = { Artists: [] };
+        expect(isSimilarToSkipped(song('other', unknown), [{ song: song('skipped', unknown), matches: [] }])).toBe(false);
     });
 });

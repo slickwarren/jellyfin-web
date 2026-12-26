@@ -6,11 +6,12 @@ import { TICKS_PER_MILLISECOND } from 'constants/time';
 import { ServerConnections } from 'lib/jellyfin-apiclient';
 import { currentSettings as userSettings } from 'scripts/settings/userSettings';
 import type { ItemDto } from 'types/base/models/item-dto';
+import type { PlaybackStopInfo } from 'types/playbackStopInfo';
 import type { PlayerPlugin } from 'types/plugin';
 import type { Event } from 'utils/events';
 
 import { PlaybackSubscriber } from './playbackSubscriber';
-import { isSong, pickRelatedSongs } from './relatedSongs';
+import { isSimilarToSkipped, isSong, pickRelatedSongs } from './relatedSongs';
 
 interface QueueItem extends ItemDto {
     PlaylistItemId?: string
@@ -26,6 +27,8 @@ const CHOSEN_SEEDS = 3;
 const LISTENED_SEEDS = 2;
 const LISTENED_SEED_WEIGHT = 0.4;
 const MAX_LISTENED_SONGS = 50;
+/** The number of skipped songs that are avoided. */
+const MAX_SKIPPED_SONGS = 5;
 const MATCHES_PER_SEED = 100;
 
 const MAX_CACHED_MATCHES = 20;
@@ -40,27 +43,40 @@ const REQUEST_TIMEOUT_MS = 20 * 1000;
 /** A song that played for this long, or for half its duration, was not skipped. */
 const LISTENED_MS = 4 * 60 * 1000;
 
-/** Keeps songs that are similar to what the user chose lined up at the end of the queue. */
+/**
+ * Keeps songs that are similar to what the user chose, and different from what they skipped, lined up at the end of the
+ * queue.
+ */
 class RelatedSongsManager extends PlaybackSubscriber {
     private readonly matches = new Map<string, Promise<ItemDto[]>>();
-    private currentSong?: ItemDto;
-    private currentTime = 0;
+    private currentSong?: QueueItem;
+    /** The furthest position reached in the current song in milliseconds. */
+    private furthestTime = 0;
+    private hasNewSkip = false;
     private listenedIds: string[] = [];
+    private skippedPlaylistItemIds: string[] = [];
     private pickedSongs: ItemDto[] = [];
     private retryTime?: number;
     private updateId = 0;
 
     onPlaybackStart(_e: Event, player: PlayerPlugin) {
-        this.rememberListenedSong();
+        this.rememberPreviousSong();
 
-        const item = this.playbackManager.currentItem(player) as ItemDto | null;
+        const item = this.playbackManager.currentItem(player) as QueueItem | null;
         this.currentSong = isSong(item) ? item : undefined;
-        this.currentTime = 0;
+        this.furthestTime = 0;
 
         void this.addRelatedSongs();
     }
 
-    onPlaybackStop() {
+    onPlaybackError() {
+        // The song was not skipped by the user
+        this.currentSong = undefined;
+    }
+
+    onPlaybackStop(_e: Event, { state }: PlaybackStopInfo) {
+        this.updateFurthestTime((state.PlayState.PositionTicks || 0) / TICKS_PER_MILLISECOND);
+
         // Ignore the result of any request for the song that stopped
         this.updateId++;
         this.retryTime = undefined;
@@ -69,7 +85,7 @@ class RelatedSongsManager extends PlaybackSubscriber {
     onPlayerTimeUpdate() {
         if (!this.currentSong) return;
 
-        this.currentTime = this.playbackManager.currentTime(this.player) || this.currentTime;
+        this.updateFurthestTime(this.playbackManager.currentTime(this.player) || 0);
 
         if (this.retryTime && Date.now() >= this.retryTime) {
             void this.addRelatedSongs();
@@ -94,42 +110,71 @@ class RelatedSongsManager extends PlaybackSubscriber {
             && this.playbackManager.canQueueRelatedSongs(this.player);
     }
 
-    private rememberListenedSong() {
+    private updateFurthestTime(time: number) {
+        this.furthestTime = Math.max(this.furthestTime, time);
+    }
+
+    /** Remembers whether the user listened to the song that was playing or skipped it. */
+    private rememberPreviousSong() {
         const song = this.currentSong;
         if (!song) return;
 
         const duration = (song.RunTimeTicks || 0) / TICKS_PER_MILLISECOND;
-        if (this.currentTime >= Math.min(LISTENED_MS, duration / 2)) {
+        if (this.furthestTime >= Math.min(LISTENED_MS, duration / 2)) {
             this.listenedIds = [...this.listenedIds, song.Id!].slice(-MAX_LISTENED_SONGS);
+            this.skippedPlaylistItemIds = this.skippedPlaylistItemIds.filter(id => id !== song.PlaylistItemId);
+        } else if (this.isSkipped(song)) {
+            this.skippedPlaylistItemIds = [...this.skippedPlaylistItemIds, song.PlaylistItemId!].slice(-MAX_SKIPPED_SONGS);
+            this.hasNewSkip = true;
         }
+    }
+
+    /**
+     * Whether the user moved on from a song that was picked automatically.
+     * Going back or choosing other music says little about the song that was playing.
+     */
+    private isSkipped({ Id, IsRelatedSong, PlaylistItemId }: QueueItem) {
+        if (!IsRelatedSong || this.listenedIds.includes(Id!) || this.skippedPlaylistItemIds.includes(PlaylistItemId!)) {
+            return false;
+        }
+
+        const index = this.getQueue().findIndex(item => item.PlaylistItemId === PlaylistItemId);
+        return index !== -1 && index < this.playbackManager.getCurrentPlaylistIndex(this.player);
     }
 
     private async addRelatedSongs() {
         const updateId = ++this.updateId;
         this.retryTime = undefined;
 
-        if (!this.canAddSongs() || this.getMissingCount() <= 0) return;
+        if (!this.canAddSongs() || (this.getMissingCount() <= 0 && !this.hasNewSkip)) return;
 
         const seeds = this.getSeeds();
-        const results = await Promise.all(seeds.map(async ({ song, weight }) => {
-            try {
-                return { matches: await this.getMatches(song), weight };
-            } catch (err) {
-                console.error('[RelatedSongsManager] failed to get songs related to', song.Name, err);
-                return null;
-            }
-        }));
+        const skippedSongs = this.getQueue()
+            .filter(({ PlaylistItemId }) => this.skippedPlaylistItemIds.includes(PlaylistItemId!));
+        const [ seedMatches, skippedMatches ] = await Promise.all([
+            Promise.all(seeds.map(({ song }) => this.tryGetMatches(song))),
+            Promise.all(skippedSongs.map(song => this.tryGetMatches(song)))
+        ]);
 
         // Playback may have moved on while waiting
         if (updateId !== this.updateId || !this.canAddSongs()) return;
 
-        const count = this.getMissingCount();
-        if (count <= 0) return;
+        const skipped = skippedSongs.map((song, index) => ({ song, matches: skippedMatches[index] ?? [] }));
+        // The upcoming songs were picked before the last song was skipped
+        const unwantedSongs = this.hasNewSkip ?
+            this.getUpcomingRelatedSongs().filter(song => isSimilarToSkipped(song, skipped)) : [];
+        const missingCount = Math.max(0, this.getMissingCount());
+        const count = missingCount + unwantedSongs.length;
+        if (!count) {
+            this.hasNewSkip = false;
+            return;
+        }
 
         const options = {
-            seeds: results.filter(result => result !== null),
+            seeds: seeds.map(({ weight }, index) => ({ weight, matches: seedMatches[index] ?? [] })),
+            skipped,
             count,
-            queue: this.getQueue()
+            queue: this.getQueue().filter(song => !unwantedSongs.includes(song))
         };
         let picks = pickRelatedSongs({ ...options, exclude: this.pickedSongs });
         if (!picks.length) {
@@ -137,16 +182,28 @@ class RelatedSongsManager extends PlaybackSubscriber {
         }
 
         if (picks.length) {
+            this.hasNewSkip = false;
             this.pickedSongs = [...this.pickedSongs, ...picks].slice(-MAX_PICKED_SONGS);
+
+            // Only remove songs that can be replaced
+            const removedSongs = unwantedSongs.slice(0, Math.max(0, picks.length - missingCount));
+            if (removedSongs.length) {
+                this.playbackManager.removeUpcomingRelatedSongs(this.player, removedSongs);
+            }
+
             // The matches are reused, so do not add the same objects to the queue
             this.playbackManager.queueRelatedSongs(picks.map(song => ({ ...song })), this.player);
-        } else if (results.includes(null)) {
+        } else if (seedMatches.includes(null)) {
             this.retryTime = Date.now() + RETRY_DELAY_MS;
         }
     }
 
     private getQueue(): QueueItem[] {
         return this.playbackManager.getLocalPlaylist();
+    }
+
+    private getUpcomingRelatedSongs(): QueueItem[] {
+        return this.playbackManager.getUpcomingRelatedSongs();
     }
 
     private getMissingCount() {
@@ -170,6 +227,15 @@ class RelatedSongsManager extends PlaybackSubscriber {
             ...chosenSongs.map(song => ({ song, weight: 1 / chosenSongs.length })),
             ...listenedSongs.map(song => ({ song, weight: LISTENED_SEED_WEIGHT }))
         ];
+    }
+
+    private async tryGetMatches(song: ItemDto) {
+        try {
+            return await this.getMatches(song);
+        } catch (err) {
+            console.error('[RelatedSongsManager] failed to get songs related to', song.Name, err);
+            return null;
+        }
     }
 
     private getMatches(song: ItemDto) {
