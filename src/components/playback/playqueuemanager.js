@@ -100,7 +100,8 @@ class PlayQueueManager {
         const currentPlaylistItem = this._playlist.splice(this.getCurrentPlaylistIndex(), 1)[0];
 
         for (let i = this._playlist.length - 1; i > 0; i--) {
-            const j = randomInt(0, i - 1);
+            // The item can also stay in place, most orders would never occur otherwise
+            const j = randomInt(0, i);
             const temp = this._playlist[i];
             this._playlist[i] = this._playlist[j];
             this._playlist[j] = temp;

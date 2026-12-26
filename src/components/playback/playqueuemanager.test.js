@@ -53,6 +53,25 @@ describe('PlayQueueManager', () => {
         expect(ids()).toEqual(['a', 'b', 'c', 'd', 'r1', 'r2']);
     });
 
+    it('Should shuffle into every possible order equally often', () => {
+        const runs = 6000;
+        const counts = {};
+        for (let i = 0; i < runs; i++) {
+            start(0, 'playing', 'a', 'b', 'c');
+            queue.setShuffleMode('Shuffle');
+            const order = ids().join(' ');
+            counts[order] = (counts[order] || 0) + 1;
+        }
+
+        expect(Object.keys(counts)).toHaveLength(6);
+        expect(Object.keys(counts).every(order => order.startsWith('playing '))).toBe(true);
+        // Each order is expected 1000 times with a standard deviation of 29
+        for (const count of Object.values(counts)) {
+            expect(count).toBeGreaterThan(800);
+            expect(count).toBeLessThan(1200);
+        }
+    });
+
     it('Should keep items added while shuffled when shuffle is turned off', () => {
         start(1, 'a', 'b', 'c');
         queue.setShuffleMode('Shuffle');
