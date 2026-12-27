@@ -7,12 +7,17 @@
         file (Tizen, webOS). YouTube refuses embeds whose page sends no Referer (error 153),
         and a file:// page never sends one. Served from the Jellyfin server, this page does.
         The parent drives it through postMessage; see src/utils/youtubeRelay.js.
+
+        It first asks a Grayjay server on this same machine to play the trailer
+        (github.com/slickwarren/grayjay-server, "Trailers for another app"). That server fetches
+        the video itself, so the client needs no internet access. If there is none, or it does
+        not serve this client, or it cannot play the video, YouTube's own player takes over.
     -->
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <title>Trailer</title>
     <style>
         html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
-        #player { width: 100%; height: 100%; }
+        #player, #grayjay { width: 100%; height: 100%; border: 0; }
     </style>
 </head>
 <body>
@@ -28,6 +33,18 @@
             // How close to the end, in seconds, playback is treated as finished when the
             // engine never reports the ended state (see announceEnded()).
             var ENDED_SLACK_SECONDS = 1;
+
+            var GRAYJAY_PORT = 11338;
+            // How long its page may take to load, to say hello once loaded (a refusal loads too, but says
+            // nothing), and then to get the trailer ready, which takes from 2 to 15 seconds.
+            var GRAYJAY_LOAD_MS = 8000;
+            var GRAYJAY_HELLO_MS = 1500;
+            var GRAYJAY_READY_MS = 30000;
+            var YOUTUBE_READY_MS = 20000;
+            var grayjayFrame = null;
+            var grayjayStarted = false;
+            var grayjayTimer = null;
+            var youtubeTimer = null;
 
             function send(type, data) {
                 // The parent page is usually file://, whose origin cannot be targeted.
@@ -81,7 +98,22 @@
 
             window.addEventListener('message', function (e) {
                 var msg = e.data;
-                if (e.source !== window.parent || !msg || msg.ns !== NS || !player) {
+                if (!msg || msg.ns !== NS) {
+                    return;
+                }
+                if (grayjayFrame && e.source === grayjayFrame.contentWindow) {
+                    onGrayjayMessage(msg);
+                    return;
+                }
+                if (e.source !== window.parent) {
+                    return;
+                }
+                if (grayjayFrame) {
+                    // It takes the same commands.
+                    grayjayFrame.contentWindow.postMessage(msg, '*');
+                    return;
+                }
+                if (!player) {
                     return;
                 }
                 switch (msg.cmd) {
@@ -112,6 +144,7 @@
                     },
                     events: {
                         onReady: function () {
+                            clearTimeout(youtubeTimer);
                             sendState();
                             send('ready');
                             setInterval(function () {
@@ -139,17 +172,99 @@
                 });
             };
 
+            function startYoutube() {
+                youtubeTimer = setTimeout(function () {
+                    send('error', 'youtube-timeout');
+                }, YOUTUBE_READY_MS);
+                var tag = document.createElement('script');
+                tag.src = 'https://www.youtube.com/iframe_api';
+                tag.onerror = function () {
+                    send('error', 'api-unavailable');
+                };
+                document.head.appendChild(tag);
+            }
+
+            function setGrayjayDeadline(ms, reason) {
+                clearTimeout(grayjayTimer);
+                grayjayTimer = setTimeout(function () {
+                    leaveGrayjay(reason);
+                }, ms);
+            }
+
+            function leaveGrayjay(reason) {
+                if (!grayjayFrame) {
+                    return;
+                }
+                clearTimeout(grayjayTimer);
+                console.warn('[youtube relay] Grayjay did not play the trailer: ' + reason);
+                var placeholder = document.createElement('div');
+                placeholder.id = 'player';
+                grayjayFrame.replaceWith(placeholder);
+                grayjayFrame = null;
+                if (grayjayStarted) {
+                    // It broke off while playing. Close the trailer rather than start it over.
+                    send('stateChange', 0);
+                    return;
+                }
+                startYoutube();
+            }
+
+            function onGrayjayMessage(msg) {
+                switch (msg.type) {
+                    case 'hello':
+                        setGrayjayDeadline(GRAYJAY_READY_MS, 'it took too long');
+                        // The parent gives up on a relay that isn't ready within 20 seconds, but from here on
+                        // this page keeps the time itself. Its "play" waits in the player until it can.
+                        send('ready');
+                        return;
+                    case 'error':
+                        leaveGrayjay(msg.data);
+                        return;
+                    case 'ready':
+                        clearTimeout(grayjayTimer);
+                        break;
+                    case 'stateChange':
+                        grayjayStarted = grayjayStarted || msg.data === 1;
+                        break;
+                    default:
+                        break;
+                }
+                send(msg.type, msg.data);
+            }
+
+            function startGrayjay() {
+                grayjayFrame = document.createElement('iframe');
+                grayjayFrame.id = 'grayjay';
+                grayjayFrame.setAttribute('allow', 'autoplay');
+                grayjayFrame.src = 'http://' + window.location.hostname + ':' + GRAYJAY_PORT
+                    + '/web/trailer/index.html?v=' + encodeURIComponent(videoId);
+                var greeted = false;
+                window.addEventListener('message', function onHello(e) {
+                    if (grayjayFrame && e.source === grayjayFrame.contentWindow) {
+                        greeted = true;
+                        window.removeEventListener('message', onHello);
+                    }
+                });
+                grayjayFrame.onload = function () {
+                    if (!greeted) {
+                        setGrayjayDeadline(GRAYJAY_HELLO_MS, 'it does not serve this device');
+                    }
+                };
+                setGrayjayDeadline(GRAYJAY_LOAD_MS, 'no answer');
+                document.getElementById('player').replaceWith(grayjayFrame);
+            }
+
             if (!videoId) {
                 send('error', 'missing-video-id');
                 return;
             }
 
-            var tag = document.createElement('script');
-            tag.src = 'https://www.youtube.com/iframe_api';
-            tag.onerror = function () {
-                send('error', 'api-unavailable');
-            };
-            document.head.appendChild(tag);
+            // A page served over https may not embed one served over http.
+            if (window.location.protocol === 'http:') {
+                startGrayjay();
+            } else {
+                startYoutube();
+            }
         })();
     </script>
 </body>
